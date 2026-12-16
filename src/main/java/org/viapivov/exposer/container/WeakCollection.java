@@ -1,132 +1,164 @@
 package org.viapivov.exposer.container;
 
-import java.lang.ref.WeakReference;
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.Stack;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.stream.Collectors;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
+/**
+ * Thread-safe collection of weakly referenced instances with identity deduplication
+ * and automatic stale-reference cleanup via a {@link ReferenceQueue}.
+ *
+ * @param <T> element type
+ */
 public class WeakCollection<T> implements Collection<T> {
 
-    public final ConcurrentLinkedQueue<WeakReference<T>> queue;
-
-    public WeakCollection() {
-        this.queue = new ConcurrentLinkedQueue<>();
-    }
+    private final Set<WeakReferenceEqualsAware<T>> refs = ConcurrentHashMap.newKeySet();
+    private final ReferenceQueue<T> refQueue = new ReferenceQueue<>();
 
     @Override
     public int size() {
-        cleanup();
-        return queue.size();
+        expungeStaleEntries();
+        return (int) stream().count();
     }
 
     @Override
     public boolean isEmpty() {
-        cleanup();
-        return queue.isEmpty();
+        expungeStaleEntries();
+        return stream().findAny().isEmpty();
     }
 
     @Override
     public boolean contains(Object o) {
-        cleanup();
-        WeakReference<?> ref = new WeakReferenceEqualsAware<>(o);
-        return queue.stream().anyMatch(el -> Objects.equals(el, ref));
+        if (o == null) {
+            return false;
+        }
+        expungeStaleEntries();
+        return refs.contains(new WeakReferenceEqualsAware<>(o));
     }
 
     @Override
     public Iterator<T> iterator() {
-        return stream().iterator();
+        return snapshot().iterator();
     }
 
     @Override
     public Object[] toArray() {
-        return stream().collect(Collectors.toList()).toArray();
-
+        return snapshot().toArray();
     }
 
     @Override
-    @SuppressWarnings("hiding")
-    public <T> T[] toArray(T[] a) {
-        return stream().collect(Collectors.toList()).toArray(a);
+    public <E> E[] toArray(E[] a) {
+        return snapshot().toArray(a);
     }
 
     @Override
     public boolean add(T e) {
-        WeakReference<T> weakReference = new WeakReferenceEqualsAware<T>(e);
-        return queue.add(weakReference);
+        Objects.requireNonNull(e, "WeakCollection does not permit null elements");
+        expungeStaleEntries();
+        return refs.add(new WeakReferenceEqualsAware<>(e, refQueue));
     }
 
     @Override
     public boolean remove(Object o) {
-        Iterator<WeakReference<T>> iterator = queue.iterator();
-        while (iterator.hasNext()) {
-            WeakReference<T> reference = iterator.next();
-            if (reference.get() != null && Objects.equals(reference.get(), o)) {
-                iterator.remove();
-                return true;
-            }
+        if (o == null) {
+            return false;
         }
-        return false;
+        expungeStaleEntries();
+        return refs.remove(new WeakReferenceEqualsAware<>(o));
     }
 
     @Override
     public boolean containsAll(Collection<?> c) {
-        Stream<Boolean> stream = c.stream().map(this::contains);
-        return terminateAll(stream);
+        Objects.requireNonNull(c);
+        expungeStaleEntries();
+        for (Object item : c) {
+            if (!contains(item)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
     public boolean addAll(Collection<? extends T> c) {
-        Stream<Boolean> stream = c.stream().map(this::add);
-        return terminateAll(stream);
+        Objects.requireNonNull(c);
+        boolean modified = false;
+        for (T item : c) {
+            modified |= add(item);
+        }
+        return modified;
     }
 
     @Override
     public boolean removeAll(Collection<?> c) {
-        Stream<Boolean> stream = c.stream().map(this::remove);
-        return terminateAll(stream);
+        Objects.requireNonNull(c);
+        expungeStaleEntries();
+        boolean modified = false;
+        for (Object item : c) {
+            modified |= remove(item);
+        }
+        return modified;
     }
 
     @Override
-    public synchronized boolean retainAll(Collection<?> c) {
-        Set<?> set;
-        if (!(c instanceof Set)) {
-            set = c.stream().collect(Collectors.toSet());
-        } else {
-            set = (Set<?>) c;
+    public boolean retainAll(Collection<?> c) {
+        Objects.requireNonNull(c);
+        expungeStaleEntries();
+        boolean modified = false;
+        Iterator<WeakReferenceEqualsAware<T>> it = refs.iterator();
+        while (it.hasNext()) {
+            WeakReferenceEqualsAware<T> ref = it.next();
+            T referent = ref.get();
+            if (referent == null) {
+                it.remove();
+            } else if (!c.contains(referent)) {
+                it.remove();
+                modified = true;
+            }
         }
-        Stack<T> stack = new Stack<>();
-        boolean result = stream().filter(set::contains).map(stack::add).reduce(false, (a, b) -> a | b);
-        queue.clear();
-        stack.forEach(this::add);
-        return result;
+        return modified;
     }
 
     @Override
     public void clear() {
-        queue.clear();
-    }
-
-    private boolean terminateAll(Stream<Boolean> stream) {
-        return stream.reduce(false, (a, b) -> a | b);
-    }
-
-    private void cleanup() {
-        Iterator<WeakReference<T>> iterator = queue.iterator();
-        while (iterator.hasNext()) {
-            WeakReference<T> reference = iterator.next();
-            if (reference.get() == null) {
-                iterator.remove();
-            }
+        refs.clear();
+        while (refQueue.poll() != null) {
+            // Drain queue
         }
     }
 
+    @Override
     public Stream<T> stream() {
-        return queue.stream().map(WeakReference::get).filter(Objects::nonNull);
+        expungeStaleEntries();
+        return snapshot().stream();
     }
 
+    private List<T> snapshot() {
+        expungeStaleEntries();
+        List<T> live = new ArrayList<>();
+        Iterator<WeakReferenceEqualsAware<T>> it = refs.iterator();
+        while (it.hasNext()) {
+            T referent = it.next().get();
+            if (referent == null) {
+                it.remove();
+            } else {
+                live.add(referent);
+            }
+        }
+        return live;
+    }
+
+    private void expungeStaleEntries() {
+        Reference<? extends T> polled;
+        while ((polled = refQueue.poll()) != null) {
+            refs.remove(polled);
+        }
+    }
 }

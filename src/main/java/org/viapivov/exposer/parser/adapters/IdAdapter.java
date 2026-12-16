@@ -4,6 +4,7 @@ import java.io.IOException;
 
 import org.viapivov.exposer.server.Either;
 
+import com.google.gson.JsonParseException;
 import com.google.gson.TypeAdapter;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
@@ -18,31 +19,29 @@ public class IdAdapter extends TypeAdapter<Either<String, Integer>> {
             return;
         }
         if (value.isLeft()) {
-            String str = value.getLeft();
-            writer.value(str);
+            writer.value(value.getLeft());
             return;
         }
         if (value.isRight()) {
-            int id = value.getRight();
-            writer.value(id);
+            writer.value(value.getRight());
             return;
         }
+        writer.nullValue();
     }
 
     @Override
     public Either<String, Integer> read(JsonReader reader) throws IOException {
         JsonToken token = reader.peek();
-        String str = reader.nextString();
         switch (token) {
             case NULL:
+                reader.nextNull();
                 return null;
             case NUMBER:
-                int id = Integer.parseInt(str);
-                return Either.right(id);
+                return Either.right(reader.nextInt());
             case STRING:
-                return Either.left(str);
+                return Either.left(reader.nextString());
             default:
-                return null;
+                throw new JsonParseException("Unsupported JSON-RPC id token: " + token);
         }
     }
 }

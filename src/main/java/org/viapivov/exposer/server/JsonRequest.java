@@ -15,17 +15,22 @@ public class JsonRequest {
     private final Object[] params;
 
     public JsonRequest(String jsonrpc, Method method, String id, Object[] params) {
-        this.jsonrpc = jsonrpc;
-        this.method = method;
-        this.id = Either.left(id);
-        this.params = params;
+        this(jsonrpc, method, Either.left(id), params);
     }
 
     public JsonRequest(String jsonrpc, Method method, int id, Object[] params) {
+        this(jsonrpc, method, Either.right(id), params);
+    }
+
+    public JsonRequest(String jsonrpc, Method method, Either<String, Integer> id, Object[] params) {
         this.jsonrpc = jsonrpc;
         this.method = method;
-        this.id = Either.right(id);
+        this.id = id;
         this.params = params;
+    }
+
+    public JsonRequest withParams(Object[] resolvedParams) {
+        return new JsonRequest(jsonrpc, method, id, resolvedParams);
     }
 
     public <T> JsonResponse invoke(Collection<T> instances,
@@ -44,16 +49,28 @@ public class JsonRequest {
 
     public <T> JsonResponse invoke(T instance) {
         try {
-            Object result = method.invoke(instance, params);
+            Object[] args = params != null ? params : new Object[0];
+            Object result = method.invoke(instance, args);
             return new JsonResponse(jsonrpc, result, id);
         } catch (InvocationTargetException ite) {
-            Throwable cause = ite.getCause();
+            Throwable cause = ite.getCause() != null ? ite.getCause() : ite;
             JsonError error = JsonError.exception(cause.getMessage(), cause);
             return new JsonResponse(jsonrpc, error, id);
         } catch (IllegalAccessException iae) {
-            JsonError error = JsonError.methodNotFound("Cannot access method");
+            JsonError error = JsonError.methodNotFound("Cannot access method: " + method.getName());
+            return new JsonResponse(jsonrpc, error, id);
+        } catch (IllegalArgumentException iae) {
+            JsonError error = JsonError.paramsInvalid("Invalid arguments for method: " + method.getName());
             return new JsonResponse(jsonrpc, error, id);
         }
+    }
+
+    public String getJsonrpc() {
+        return jsonrpc;
+    }
+
+    public Method getMethod() {
+        return method;
     }
 
     public Object[] getParams() {
