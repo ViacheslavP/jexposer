@@ -1,64 +1,61 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-port=5051
-jar=$(realpath $(find . -name '*jar-with-dependencies*'))
+port="${1:-5051}"
+java_bin="${JAVA_HOME:+$JAVA_HOME/bin/}java"
+jar=$(find target -maxdepth 1 -name '*-agent.jar' | head -n 1)
 
-echo $jar
-cd target/test-classes
-$JAVA_HOME/bin/java -javaagent:$jar=org.viapivov.exposer.server.ResponsiveClass@$port -Dexposer.parallelism=4 -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=8751 org.viapivov.exposer.server.TestServer  &
+if [[ -z "$jar" ]]; then
+    echo "Agent JAR not found in target/. Run 'mvn package' first." >&2
+    exit 1
+fi
+
+jar=$(realpath "$jar")
+echo "Using agent JAR: $jar"
+
+"$java_bin" \
+    -javaagent:"$jar"=org.viapivov.exposer.server.ResponsiveClass@"$port" \
+    -Djexposer.parallelism=4 \
+    -cp target/test-classes \
+    org.viapivov.exposer.server.TestServer &
 PID=$!
-sleep 3
 
-id=1
-expected_response="{\"jsonrpc\":\"2.0\",\"result\":\"SUCCESS-$id\",\"id\":$id}"
-response=$(echo "{\"jsonrpc\":\"2.0\", \"method\":\"test$id\", \"id\":$id, \"params\":{}}" | nc -q 2 localhost $port)
-sleep 1
-if [ $response != $expected_response ]; then
-    echo "Expected $expected_response but got $response"
-    exit $id
-fi
+cleanup() {
+    if kill -0 "$PID" 2>/dev/null; then
+        kill "$PID" 2>/dev/null || true
+        wait "$PID" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
 
-id=2
-expected_response="{\"jsonrpc\":\"2.0\",\"result\":\"SUCCESS-$id\",\"id\":$id}"
-response=$(echo "{\"jsonrpc\":\"2.0\", \"method\":\"test$id\", \"id\":$id, \"params\":\"test string\"}" | nc -q 2 localhost $port)
-sleep 1
-if [ $response != $expected_response ]; then
-    echo "Expected $expected_response but got $response"
-    exit $id
-fi
+# Wait until port is accepting connections
+for _ in $(seq 1 30); do
+    if nc -z localhost "$port" 2>/dev/null; then
+        break
+    fi
+    sleep 0.2
+done
 
-id=3
-expected_response="{\"jsonrpc\":\"2.0\",\"result\":\"SUCCESS-$id\",\"id\":$id}"
-response=$(echo "{\"jsonrpc\":\"2.0\", \"method\":\"test$id\", \"id\":$id, \"params\":{\"wrapee\":\"test string\"}}" | nc -q 2 localhost $port)
-sleep 1
-if [ $response != $expected_response ]; then
-    echo "Expected $expected_response but got $response"
-    exit $id
-fi
+send_rpc() {
+    local id="$1"
+    local payload="$2"
+    local expected="$3"
+    local response
+    response=$(printf '%s\n' "$payload" | nc -w 2 localhost "$port" | tr -d '\r\n')
+    if [[ "$response" != "$expected" ]]; then
+        echo "Test $id FAILED:" >&2
+        echo "  Expected: $expected" >&2
+        echo "  Actual:   $response" >&2
+        exit "$id"
+    fi
+    echo "Test $id PASSED: $response"
+}
 
-id=4
-expected_response="{\"jsonrpc\":\"2.0\",\"result\":\"SUCCESS-$id\",\"id\":$id}"
-response=$(echo "{\"jsonrpc\":\"2.0\", \"method\":\"test$id\", \"id\":$id, \"params\":[{\"wrapee\":\"test string\"}, \"string test\"]}" | nc -q 2 localhost $port)
-sleep 1
-if [ $response != $expected_response ]; then
-    echo "Expected $expected_response but got $response"
-    exit $id
-fi
+send_rpc 1 '{"jsonrpc":"2.0","method":"test1","id":1,"params":{}}' '{"jsonrpc":"2.0","result":"SUCCESS-1","id":1}'
+send_rpc 2 '{"jsonrpc":"2.0","method":"test2","id":2,"params":"test string"}' '{"jsonrpc":"2.0","result":"SUCCESS-2","id":2}'
+send_rpc 3 '{"jsonrpc":"2.0","method":"test3","id":3,"params":{"wrapee":"test string"}}' '{"jsonrpc":"2.0","result":"SUCCESS-3","id":3}'
+send_rpc 4 '{"jsonrpc":"2.0","method":"test4","id":4,"params":[{"wrapee":"test string"},"string test"]}' '{"jsonrpc":"2.0","result":"SUCCESS-4","id":4}'
+send_rpc 5 '{"jsonrpc":"2.0","method":"test5","id":5,"params":{}}' '{"jsonrpc":"2.0","result":{"wrapee":"SUCCESS-5"},"id":5}'
+send_rpc 6 '{"jsonrpc":"2.0","method":"test6","id":6,"params":42}' '{"jsonrpc":"2.0","result":"SUCCESS-6","id":6}'
 
-id=5
-expected_response="{\"jsonrpc\":\"2.0\",\"result\":{\"wrapee\":\"SUCCESS-$id\"},\"id\":$id}"
-response=$(echo "{\"jsonrpc\":\"2.0\", \"method\":\"test$id\", \"id\":$id, \"params\":{}}" | nc -q 2 localhost $port)
-sleep 1
-if [ $response != $expected_response ]; then
-    echo "Expected $expected_response but got $response"
-    exit $id
-fi
-
-id=6
-expected_response="{\"jsonrpc\":\"2.0\",\"result\":\"SUCCESS-$id\",\"id\":$id}"
-response=$(echo "{\"jsonrpc\":\"2.0\", \"method\":\"test$id\", \"id\":$id, \"params\":42}" | nc -q 2 localhost $port)
-sleep 1
-if [ $response != $expected_response ]; then
-    echo "Expected $expected_response but got $response"
-    exit $id
-fi
+echo "All E2E tests passed!"
