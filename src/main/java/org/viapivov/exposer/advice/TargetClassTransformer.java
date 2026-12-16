@@ -17,6 +17,7 @@ import javassist.CtClass;
 import javassist.CtConstructor;
 import javassist.CtField;
 import javassist.CtField.Initializer;
+import javassist.LoaderClassPath;
 import javassist.Modifier;
 import javassist.NotFoundException;
 
@@ -26,66 +27,63 @@ class TargetClassTransformer implements ClassFileTransformer {
 
     static final String RPC_INSTANCES = "__$RPC_INSTANCES__";
     private static final Class<?> TARGET_COLLECTION = WeakCollection.class;
-    private final String fqn;
 
-    public TargetClassTransformer(String fqn) {
+    private final String fqn;
+    private final String internalName;
+
+    TargetClassTransformer(String fqn) {
         this.fqn = fqn;
+        this.internalName = fqn.replace('.', '/');
     }
 
     @Override
     public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
             ProtectionDomain protectionDomain, byte[] classfileBuffer) throws IllegalClassFormatException {
-        if (!fqn.replace('.', '/').equals(className)) {
+        if (!internalName.equals(className)) {
             return null;
         }
-        LOGGER.debug("[" + fqn + "]" + "...transformation begins");
+        LOGGER.debug("[{}] Transformation begins", fqn);
 
-        ClassPool pool = ClassPool.getDefault();
-        CtClass klass;
-        CtClass collectionType;
+        ClassPool pool = new ClassPool(true);
+        if (loader != null) {
+            pool.appendClassPath(new LoaderClassPath(loader));
+        }
+        pool.appendClassPath(new ClassClassPath(TARGET_COLLECTION));
+        if (classfileBuffer != null) {
+            pool.insertClassPath(new ByteArrayClassPath(fqn, classfileBuffer));
+        } else if (classBeingRedefined != null) {
+            pool.insertClassPath(new ClassClassPath(classBeingRedefined));
+        }
+
+        CtClass klass = null;
         try {
-            if (classfileBuffer != null) {
-                pool.appendClassPath(new ByteArrayClassPath(fqn, classfileBuffer));
-            } else if (classBeingRedefined != null) {
-                pool.appendClassPath(new ClassClassPath(classBeingRedefined));
-            }
             klass = pool.get(fqn);
-            pool.appendClassPath(new ClassClassPath(TARGET_COLLECTION));
-            collectionType = pool.get(TARGET_COLLECTION.getName());
-        } catch (NotFoundException nfe) {
-            LOGGER.error("[" + fqn + "]" + "transformation breaks ", nfe);
-            throw new RuntimeException("Class " + fqn + " not found", nfe);
-        }
+            CtClass collectionType = pool.get(TARGET_COLLECTION.getName());
 
-        CtField collectionField;
-        try {
-            collectionField = new CtField(collectionType, RPC_INSTANCES, klass);
-            collectionField.setModifiers(Modifier.STATIC | Modifier.PUBLIC);
+            CtField collectionField = new CtField(collectionType, RPC_INSTANCES, klass);
+            collectionField.setModifiers(Modifier.STATIC | Modifier.PUBLIC | Modifier.FINAL);
             klass.addField(collectionField, Initializer.byNew(collectionType));
-        } catch (CannotCompileException cce) {
-            LOGGER.error("[" + fqn + "]" + "transformation breaks ", cce);
 
-            throw new AdviceInternalError(cce);
-        }
-
-        try {
-            for (CtConstructor constructor : klass.getConstructors()) {
-                String constructorString = String.format("%s.add(this);", RPC_INSTANCES);
-                constructor.insertAfter(constructorString);
+            String registrationCode = String.format("%s.add(this);", RPC_INSTANCES);
+            for (CtConstructor constructor : klass.getDeclaredConstructors()) {
+                if (constructor.callsSuper()) {
+                    constructor.insertAfter(registrationCode);
+                }
             }
-        } catch (CannotCompileException cce) {
-            LOGGER.error("[" + fqn + "]" + "transformation breaks ", cce);
 
-            throw new AdviceInternalError(cce);
+            byte[] newBytes = klass.toBytecode();
+            LOGGER.debug("[{}] Transformation complete", fqn);
+            return newBytes;
+        } catch (NotFoundException nfe) {
+            LOGGER.error("[{}] Transformation failed: class not found", fqn, nfe);
+            throw new RuntimeException("Class " + fqn + " not found", nfe);
+        } catch (IOException | CannotCompileException e) {
+            LOGGER.error("[{}] Transformation failed", fqn, e);
+            throw new AdviceInternalError(e);
+        } finally {
+            if (klass != null) {
+                klass.detach();
+            }
         }
-        byte[] newBytes;
-        try {
-            newBytes = klass.toBytecode();
-        } catch (IOException | CannotCompileException cce) {
-            LOGGER.error("[" + fqn + "]" + "transformation breaks ", cce);
-            throw new AdviceInternalError(cce);
-        }
-        LOGGER.debug("[" + fqn + "]" + "...transformation complete");
-        return newBytes;
     }
 }

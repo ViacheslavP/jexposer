@@ -27,11 +27,10 @@ public class InstanceSalvager<T> {
     public static <T> InstanceSalvager<T> compile(String fqn, Instrumentation instrumentation) {
         instrumentation.addTransformer(new TargetClassTransformer(fqn), true);
         try {
-            Class<T> klass = (Class<T>) Class.forName(fqn);
-            // instrumentation.retransformClasses(klass);
+            Class<T> klass = (Class<T>) Class.forName(fqn, false, ClassLoader.getSystemClassLoader());
             return new InstanceSalvager<>(klass);
-        } catch (Exception e) {
-            throw new RuntimeException("Class " + fqn + " not found or is unmodifieble", e);
+        } catch (ClassNotFoundException e) {
+            throw new RuntimeException("Class " + fqn + " not found or could not be loaded", e);
         }
     }
 }
