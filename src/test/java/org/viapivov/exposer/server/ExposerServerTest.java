@@ -8,6 +8,7 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.lang.ref.Reference;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -88,6 +89,8 @@ public class ExposerServerTest {
 
                 out.write("{\"jsonrpc\":\"2.0\",\"method\":\"rpcShutdown\",\"id\":8}\n");
                 out.flush();
+                client.shutdownOutput();
+                in.readLine();
             }
 
             serverThread.join(5000);
@@ -97,6 +100,7 @@ public class ExposerServerTest {
         } finally {
             server.shutdown();
             serverThread.join(2000);
+            Reference.reachabilityFence(target);
         }
     }
 
