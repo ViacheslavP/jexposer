@@ -10,6 +10,7 @@ public class JsonError {
     public static final int METHOD_NOT_FOUND = -32601;
     public static final int INVALID_PARAMS = -32602;
     public static final int INTERNAL_ERROR = -32603;
+    public static final int NO_INSTANCES = -32000;
 
     private final int code;
     private final String message;
@@ -47,6 +48,10 @@ public class JsonError {
 
     public static JsonError paramsInvalid(String message) {
         return new JsonError(INVALID_PARAMS, message, null);
+    }
+
+    public static JsonError noInstances(String message) {
+        return new JsonError(NO_INSTANCES, message, null);
     }
 
     public static JsonError exception(String message, Throwable t) {

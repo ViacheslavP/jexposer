@@ -41,6 +41,19 @@ public class TargetClassTransformerTest {
     }
 
     @Test
+    void testEarlyReturnConstructorRegistersInstanceAndPreservesClinit() throws Exception {
+        Collection<?> queue = getInstances();
+
+        Constructor<?> ctor = MODIFIED_CLASS.getDeclaredConstructor(int.class);
+        ctor.setAccessible(true);
+        Object instance = ctor.newInstance(-5);
+
+        assertEquals(7, MODIFIED_CLASS.getField("STATIC_INIT_MARKER").getInt(null));
+        assertEquals(1, queue.size());
+        assertEquals(instance, queue.iterator().next());
+    }
+
+    @Test
     void testNonPublicConstructorRegistersInstance() throws Exception {
         Collection<?> queue = getInstances();
 

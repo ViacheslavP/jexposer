@@ -109,4 +109,28 @@ public class ExposerServerTest {
             return "echo:" + msg;
         }
     }
+
+    @Test
+    void returnsErrorWhenNoLiveInstancesExist() throws Exception {
+        Collection<EchoTarget> instances = new WeakCollection<>();
+        ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        GsonRpcProcessor<EchoTarget> parser = GsonRpcProcessor.compile(EchoTarget.class);
+        ExposerServer<EchoTarget> server = new ExposerServer<>(serverSocket, () -> instances, parser, false, 2);
+        ExposerServerRunner<EchoTarget> runner = new ExposerServerRunner<>(server, new ServerThreadFactory("empty-rpc"));
+        Thread serverThread = runner.start();
+
+        try (Socket client = new Socket("127.0.0.1", server.getPort());
+                BufferedWriter out = new BufferedWriter(
+                        new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8));
+                BufferedReader in = new BufferedReader(
+                        new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))) {
+            out.write("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":1,\"params\":\"hi\"}\n");
+            out.flush();
+            String resp = in.readLine();
+            assertTrue(resp.contains("\"code\":-32000"));
+        } finally {
+            server.shutdown();
+            serverThread.join(2000);
+        }
+    }
 }

@@ -29,6 +29,7 @@ public class IndexedClass<T> {
             if (!Modifier.isPublic(modifiers) || method.getDeclaringClass() == Object.class) {
                 continue;
             }
+            method.trySetAccessible();
             String methodName = method.getName();
             methods.computeIfAbsent(methodName, k -> new ArrayList<>()).add(method);
         }

@@ -6,27 +6,28 @@
 
   <groupId>org.viapivov.exposer</groupId>
   <artifactId>jexposer</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>1.0.0-java11</version>
 
   <name>jexposer</name>
-  <description>Java Agent exposing public methods of target class instances via JSON-RPC 2.0</description>
+  <description>Java Agent exposing public methods of target class instances via JSON-RPC 2.0 (Java 11-25 ASM edition)</description>
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>11</maven.compiler.release>
-    <javassist.version>3.30.2-GA</javassist.version>
-    <gson.version>2.11.0</gson.version>
-    <logback.version>1.5.12</logback.version>
-    <junit.version>5.11.3</junit.version>
+    <asm.version>9.10.1</asm.version>
+    <jdependency.version>2.13</jdependency.version>
+    <gson.version>2.13.1</gson.version>
+    <logback.version>1.5.18</logback.version>
+    <junit.version>5.11.4</junit.version>
     <maven-checkstyle-plugin.version>3.6.0</maven-checkstyle-plugin.version>
     <checkstyle.version>10.20.2</checkstyle.version>
   </properties>
 
   <dependencies>
     <dependency>
-      <groupId>org.javassist</groupId>
-      <artifactId>javassist</artifactId>
-      <version>${javassist.version}</version>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm</artifactId>
+      <version>${asm.version}</version>
     </dependency>
     <dependency>
       <groupId>com.google.code.gson</groupId>
@@ -111,7 +112,29 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-shade-plugin</artifactId>
-        <version>3.6.0</version>
+        <version>3.6.2</version>
+        <dependencies>
+          <dependency>
+            <groupId>org.vafer</groupId>
+            <artifactId>jdependency</artifactId>
+            <version>${jdependency.version}</version>
+          </dependency>
+          <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm</artifactId>
+            <version>${asm.version}</version>
+          </dependency>
+          <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm-commons</artifactId>
+            <version>${asm.version}</version>
+          </dependency>
+          <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm-tree</artifactId>
+            <version>${asm.version}</version>
+          </dependency>
+        </dependencies>
         <executions>
           <execution>
             <phase>package</phase>
@@ -136,8 +159,8 @@
               </filters>
               <relocations>
                 <relocation>
-                  <pattern>javassist</pattern>
-                  <shadedPattern>org.viapivov.exposer.shaded.javassist</shadedPattern>
+                  <pattern>org.objectweb.asm</pattern>
+                  <shadedPattern>org.viapivov.exposer.shaded.asm</shadedPattern>
                 </relocation>
                 <relocation>
                   <pattern>com.google.gson</pattern>

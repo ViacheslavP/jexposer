@@ -152,6 +152,14 @@ public class ExposerServer<T> implements AutoCloseable {
     private void respond(JsonRequest request, BufferedWriter writer, Object writeLock,
             List<CompletableFuture<Void>> pending) throws IOException {
         Collection<T> instances = instancesSupplier.get();
+        if (instances == null || instances.isEmpty()) {
+            JsonResponse error = new JsonResponse(
+                    request.getJsonrpc(),
+                    JsonError.noInstances("No live instances of target class available"),
+                    request.getId());
+            sendResponse(error, writer, writeLock);
+            return;
+        }
         if (async) {
             for (T instance : instances) {
                 CompletableFuture<Void> task = CompletableFuture.runAsync(() -> {
@@ -173,7 +181,17 @@ public class ExposerServer<T> implements AutoCloseable {
     }
 
     private void sendResponse(JsonResponse response, BufferedWriter writer, Object writeLock) throws IOException {
-        String payload = parser.toJson(response);
+        String payload;
+        try {
+            payload = parser.toJson(response);
+        } catch (RuntimeException ex) {
+            LOGGER.warn("Failed to serialize JSON-RPC response", ex);
+            JsonResponse fallback = new JsonResponse(
+                    response.getJsonrpc(),
+                    JsonError.exception("Failed to serialize result", ex),
+                    response.getId());
+            payload = parser.toJson(fallback);
+        }
         LOGGER.debug("Sending response: {}", payload);
         synchronized (writeLock) {
             writer.write(payload);
