@@ -3,7 +3,7 @@ package org.viapivov.exposer.server;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-public class JsonError {
+public record JsonError(int code, String message, Object data) {
 
     public static final int PARSE_ERROR = -32700;
     public static final int INVALID_REQUEST = -32600;
@@ -11,16 +11,6 @@ public class JsonError {
     public static final int INVALID_PARAMS = -32602;
     public static final int INTERNAL_ERROR = -32603;
     public static final int NO_INSTANCES = -32000;
-
-    private final int code;
-    private final String message;
-    private final Object data;
-
-    private JsonError(int code, String message, Object data) {
-        this.code = code;
-        this.message = message;
-        this.data = data;
-    }
 
     public int getCode() {
         return code;

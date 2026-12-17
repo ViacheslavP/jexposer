@@ -7,12 +7,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.function.Function;
 
-public class JsonRequest {
-
-    private final String jsonrpc;
-    private final Method method;
-    private final Either<String, Integer> id;
-    private final Object[] params;
+public record JsonRequest(String jsonrpc, Method method, Either<String, Integer> id, Object[] params) {
 
     public JsonRequest(String jsonrpc, Method method, String id, Object[] params) {
         this(jsonrpc, method, Either.left(id), params);
@@ -20,13 +15,6 @@ public class JsonRequest {
 
     public JsonRequest(String jsonrpc, Method method, int id, Object[] params) {
         this(jsonrpc, method, Either.right(id), params);
-    }
-
-    public JsonRequest(String jsonrpc, Method method, Either<String, Integer> id, Object[] params) {
-        this.jsonrpc = jsonrpc;
-        this.method = method;
-        this.id = id;
-        this.params = params;
     }
 
     public JsonRequest withParams(Object[] resolvedParams) {
@@ -41,8 +29,7 @@ public class JsonRequest {
         }
         List<JsonResponse> result = new ArrayList<>();
         for (T instance : instances) {
-            JsonResponse response = invoke(instance);
-            result.add(response);
+            result.add(invoke(instance));
         }
         return mergingStrategy.apply(result);
     }

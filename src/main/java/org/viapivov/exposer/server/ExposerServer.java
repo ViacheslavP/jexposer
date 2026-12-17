@@ -14,7 +14,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
 import org.slf4j.Logger;
@@ -23,6 +23,11 @@ import org.viapivov.exposer.Args;
 import org.viapivov.exposer.parser.CustomParsingException;
 import org.viapivov.exposer.parser.GsonRpcProcessor;
 
+/**
+ * JSON-RPC 2.0 server using Java 25 virtual threads for asynchronous invocations.
+ *
+ * @param <T> target class type
+ */
 public class ExposerServer<T> implements AutoCloseable {
 
     public static final String CMD_SHUTDOWN = "rpcShutdown";
@@ -34,7 +39,7 @@ public class ExposerServer<T> implements AutoCloseable {
     private final ServerSocket serverSocket;
     private final Supplier<Collection<T>> instancesSupplier;
     private final GsonRpcProcessor<T> parser;
-    private final ExecutorService asyncPool;
+    private final ExecutorService asyncExecutor;
     private volatile boolean async;
     private volatile boolean running;
 
@@ -50,14 +55,15 @@ public class ExposerServer<T> implements AutoCloseable {
         this.parser = parser;
         this.async = initialAsync;
         this.running = true;
-        this.asyncPool = new ForkJoinPool(Math.max(1, parallelism));
+        this.asyncExecutor = Executors.newThreadPerTaskExecutor(
+                Thread.ofVirtual().name("jexposer-vt-", 1).factory());
     }
 
     public void listen() {
-        LOGGER.info("JExposer listening on {}:{} (mode={})",
+        LOGGER.info("JExposer (Java 25 native) listening on {}:{} (mode={})",
                 serverSocket.getInetAddress().getHostAddress(),
                 serverSocket.getLocalPort(),
-                async ? "async" : "sync");
+                async ? "async-virtual-threads" : "sync");
         while (running && !serverSocket.isClosed()) {
             try {
                 Socket client = serverSocket.accept();
@@ -72,7 +78,7 @@ public class ExposerServer<T> implements AutoCloseable {
                 LOGGER.warn("I/O error while accepting connection", ioe);
             }
         }
-        asyncPool.shutdown();
+        asyncExecutor.shutdown();
     }
 
     private void handleClient(Socket client) {
@@ -108,14 +114,14 @@ public class ExposerServer<T> implements AutoCloseable {
         JsonRequest request;
         try {
             request = parser.fromJson(message, methodName -> {
-                if (CMD_SHUTDOWN.equals(methodName)) {
-                    controlHolder[0] = ControlSignal.SHUTDOWN;
-                    throw new ControlAbort();
-                } else if (CMD_SWITCH_SYNC.equals(methodName)) {
-                    controlHolder[0] = ControlSignal.SWITCH_SYNC;
-                    throw new ControlAbort();
-                } else if (CMD_SWITCH_ASYNC.equals(methodName)) {
-                    controlHolder[0] = ControlSignal.SWITCH_ASYNC;
+                ControlSignal detected = switch (methodName) {
+                    case CMD_SHUTDOWN -> ControlSignal.SHUTDOWN;
+                    case CMD_SWITCH_SYNC -> ControlSignal.SWITCH_SYNC;
+                    case CMD_SWITCH_ASYNC -> ControlSignal.SWITCH_ASYNC;
+                    default -> ControlSignal.NONE;
+                };
+                if (detected != ControlSignal.NONE) {
+                    controlHolder[0] = detected;
                     throw new ControlAbort();
                 }
             });
@@ -131,22 +137,24 @@ public class ExposerServer<T> implements AutoCloseable {
     }
 
     private ControlSignal handleControl(ControlSignal signal) {
-        switch (signal) {
-            case SHUTDOWN:
+        return switch (signal) {
+            case SHUTDOWN -> {
                 LOGGER.info("Received {}; shutting down JExposer server", CMD_SHUTDOWN);
                 shutdown();
-                return ControlSignal.SHUTDOWN;
-            case SWITCH_SYNC:
+                yield ControlSignal.SHUTDOWN;
+            }
+            case SWITCH_SYNC -> {
                 LOGGER.info("Switched JExposer server to synchronous mode");
                 this.async = false;
-                return ControlSignal.SWITCH_SYNC;
-            case SWITCH_ASYNC:
-                LOGGER.info("Switched JExposer server to asynchronous mode");
+                yield ControlSignal.SWITCH_SYNC;
+            }
+            case SWITCH_ASYNC -> {
+                LOGGER.info("Switched JExposer server to asynchronous virtual-thread mode");
                 this.async = true;
-                return ControlSignal.SWITCH_ASYNC;
-            default:
-                return ControlSignal.NONE;
-        }
+                yield ControlSignal.SWITCH_ASYNC;
+            }
+            case NONE -> ControlSignal.NONE;
+        };
     }
 
     private void respond(JsonRequest request, BufferedWriter writer, Object writeLock,
@@ -169,7 +177,7 @@ public class ExposerServer<T> implements AutoCloseable {
                     } catch (IOException ioe) {
                         LOGGER.warn("Failed to write async response", ioe);
                     }
-                }, asyncPool);
+                }, asyncExecutor);
                 pending.add(task);
             }
         } else {
@@ -227,7 +235,7 @@ public class ExposerServer<T> implements AutoCloseable {
         } catch (IOException ioe) {
             LOGGER.warn("Error closing server socket", ioe);
         }
-        asyncPool.shutdown();
+        asyncExecutor.shutdown();
     }
 
     @Override

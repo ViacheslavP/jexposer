@@ -6,14 +6,14 @@
 
   <groupId>org.viapivov.exposer</groupId>
   <artifactId>jexposer</artifactId>
-  <version>1.0.0-java11</version>
+  <version>1.0.0-java25</version>
 
   <name>jexposer</name>
-  <description>Java Agent exposing public methods of target class instances via JSON-RPC 2.0 (Java 11-25 ASM edition)</description>
+  <description>Java Agent exposing public methods of target class instances via JSON-RPC 2.0 (Java 25 native edition)</description>
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <maven.compiler.release>11</maven.compiler.release>
+    <maven.compiler.release>25</maven.compiler.release>
     <asm.version>9.10.1</asm.version>
     <jdependency.version>2.13</jdependency.version>
     <gson.version>2.13.1</gson.version>
@@ -24,11 +24,6 @@
   </properties>
 
   <dependencies>
-    <dependency>
-      <groupId>org.ow2.asm</groupId>
-      <artifactId>asm</artifactId>
-      <version>${asm.version}</version>
-    </dependency>
     <dependency>
       <groupId>com.google.code.gson</groupId>
       <artifactId>gson</artifactId>
@@ -158,10 +153,6 @@
                 </filter>
               </filters>
               <relocations>
-                <relocation>
-                  <pattern>org.objectweb.asm</pattern>
-                  <shadedPattern>org.viapivov.exposer.shaded.asm</shadedPattern>
-                </relocation>
                 <relocation>
                   <pattern>com.google.gson</pattern>
                   <shadedPattern>org.viapivov.exposer.shaded.gson</shadedPattern>

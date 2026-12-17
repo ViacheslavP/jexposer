@@ -2,28 +2,41 @@ package org.viapivov.exposer.advice;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.classfile.ClassBuilder;
+import java.lang.classfile.ClassElement;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassHierarchyResolver;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.ClassTransform;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeTransform;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.MethodTransform;
+import java.lang.classfile.Opcode;
+import java.lang.classfile.instruction.ReturnInstruction;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.IllegalClassFormatException;
 import java.security.ProtectionDomain;
 
-import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.ClassVisitor;
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.FieldVisitor;
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.Type;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.viapivov.exposer.container.WeakCollection;
 
+/**
+ * Bytecode transformer built on the JDK 25 Class-File API ({@code java.lang.classfile}, JEP 484)
+ * with zero third-party bytecode dependencies.
+ */
 class TargetClassTransformer implements ClassFileTransformer {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TargetClassTransformer.class);
 
     static final String RPC_INSTANCES = "__$RPC_INSTANCES__";
-    private static final String COLLECTION_INTERNAL = Type.getInternalName(WeakCollection.class);
-    private static final String COLLECTION_DESCRIPTOR = Type.getDescriptor(WeakCollection.class);
+    private static final ClassDesc COLLECTION_DESC = WeakCollection.class.describeConstable().orElseThrow();
+    private static final MethodTypeDesc ADD_DESC = MethodTypeDesc.of(ConstantDescs.CD_boolean, ConstantDescs.CD_Object);
 
     private final String fqn;
     private final String internalName;
@@ -39,16 +52,84 @@ class TargetClassTransformer implements ClassFileTransformer {
         if (!internalName.equals(className)) {
             return null;
         }
-        LOGGER.debug("[{}] Transformation begins", fqn);
+        LOGGER.debug("[{}] Transformation begins (JDK Class-File API)", fqn);
 
         byte[] sourceBytes = resolveClassBytes(loader, classBeingRedefined, classfileBuffer);
-        ClassReader reader = new ClassReader(sourceBytes);
-        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
-        InstanceTrackingClassVisitor visitor = new InstanceTrackingClassVisitor(writer, internalName);
-        reader.accept(visitor, 0);
+        ClassHierarchyResolver resolver = loader != null ?
+                ClassHierarchyResolver.ofClassLoading(loader).orElse(ClassHierarchyResolver.defaultResolver()) :
+                ClassHierarchyResolver.defaultResolver();
+        ClassFile cf = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(resolver));
+        ClassModel model = cf.parse(sourceBytes);
+        ClassDesc ownerDesc = model.thisClass().asSymbol();
 
-        byte[] transformed = writer.toByteArray();
-        LOGGER.debug("[{}] Transformation complete", fqn);
+        boolean hasField = model.fields().stream()
+                .anyMatch(f -> f.fieldName().equalsString(RPC_INSTANCES));
+        boolean hasClinit = model.methods().stream()
+                .anyMatch(m -> m.methodName().equalsString(ConstantDescs.CLASS_INIT_NAME) &&
+                        m.methodType().equalsString("()V"));
+
+        CodeTransform clinitTransform = new CodeTransform() {
+            @Override
+            public void atStart(CodeBuilder cb) {
+                emitCollectionInit(cb, ownerDesc);
+            }
+
+            @Override
+            public void accept(CodeBuilder cb, CodeElement element) {
+                cb.with(element);
+            }
+        };
+
+        CodeTransform initTransform = (cb, element) -> {
+            if (element instanceof ReturnInstruction ret && ret.opcode() == Opcode.RETURN) {
+                cb.getstatic(ownerDesc, RPC_INSTANCES, COLLECTION_DESC)
+                        .aload(0)
+                        .invokevirtual(COLLECTION_DESC, "add", ADD_DESC)
+                        .pop();
+            }
+            cb.with(element);
+        };
+
+        ClassTransform classTransform = new ClassTransform() {
+            @Override
+            public void accept(ClassBuilder cb, ClassElement element) {
+                if (element instanceof MethodModel method) {
+                    if (method.methodName().equalsString(ConstantDescs.CLASS_INIT_NAME) &&
+                            method.methodType().equalsString("()V")) {
+                        cb.transformMethod(method, MethodTransform.transformingCode(clinitTransform));
+                        return;
+                    }
+                    if (method.methodName().equalsString(ConstantDescs.INIT_NAME)) {
+                        cb.transformMethod(method, MethodTransform.transformingCode(initTransform));
+                        return;
+                    }
+                }
+                cb.with(element);
+            }
+
+            @Override
+            public void atEnd(ClassBuilder cb) {
+                if (!hasField) {
+                    cb.withField(
+                            RPC_INSTANCES,
+                            COLLECTION_DESC,
+                            ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL | ClassFile.ACC_SYNTHETIC);
+                }
+                if (!hasClinit) {
+                    cb.withMethodBody(
+                            ConstantDescs.CLASS_INIT_NAME,
+                            ConstantDescs.MTD_void,
+                            ClassFile.ACC_STATIC,
+                            code -> {
+                                emitCollectionInit(code, ownerDesc);
+                                code.return_();
+                            });
+                }
+            }
+        };
+
+        byte[] transformed = cf.transformClass(model, classTransform);
+        LOGGER.debug("[{}] Transformation complete (JDK Class-File API)", fqn);
         return transformed;
     }
 
@@ -74,117 +155,10 @@ class TargetClassTransformer implements ClassFileTransformer {
         }
     }
 
-    private static final class InstanceTrackingClassVisitor extends ClassVisitor {
-
-        private final String owner;
-        private boolean hasField;
-        private boolean hasClinit;
-
-        private InstanceTrackingClassVisitor(ClassVisitor cv, String owner) {
-            super(Opcodes.ASM9, cv);
-            this.owner = owner;
-        }
-
-        @Override
-        public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
-            if (RPC_INSTANCES.equals(name)) {
-                hasField = true;
-            }
-            return super.visitField(access, name, descriptor, signature, value);
-        }
-
-        @Override
-        public MethodVisitor visitMethod(int access, String name, String descriptor, String signature,
-                String[] exceptions) {
-            MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
-            if ("<clinit>".equals(name) && "()V".equals(descriptor)) {
-                hasClinit = true;
-                return new ClinitInitializerVisitor(mv, owner);
-            }
-            if ("<init>".equals(name)) {
-                return new ConstructorRegistrationVisitor(mv, owner);
-            }
-            return mv;
-        }
-
-        @Override
-        public void visitEnd() {
-            if (!hasField) {
-                FieldVisitor fv = super.visitField(
-                        Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL | Opcodes.ACC_SYNTHETIC,
-                        RPC_INSTANCES,
-                        COLLECTION_DESCRIPTOR,
-                        null,
-                        null);
-                if (fv != null) {
-                    fv.visitEnd();
-                }
-            }
-            if (!hasClinit) {
-                MethodVisitor mv = super.visitMethod(
-                        Opcodes.ACC_STATIC,
-                        "<clinit>",
-                        "()V",
-                        null,
-                        null);
-                if (mv != null) {
-                    mv.visitCode();
-                    emitCollectionInit(mv, owner);
-                    mv.visitInsn(Opcodes.RETURN);
-                    mv.visitMaxs(2, 0);
-                    mv.visitEnd();
-                }
-            }
-            super.visitEnd();
-        }
-    }
-
-    private static final class ClinitInitializerVisitor extends MethodVisitor {
-
-        private final String owner;
-
-        private ClinitInitializerVisitor(MethodVisitor mv, String owner) {
-            super(Opcodes.ASM9, mv);
-            this.owner = owner;
-        }
-
-        @Override
-        public void visitCode() {
-            super.visitCode();
-            emitCollectionInit(mv, owner);
-        }
-    }
-
-    private static final class ConstructorRegistrationVisitor extends MethodVisitor {
-
-        private final String owner;
-
-        private ConstructorRegistrationVisitor(MethodVisitor mv, String owner) {
-            super(Opcodes.ASM9, mv);
-            this.owner = owner;
-        }
-
-        @Override
-        public void visitInsn(int opcode) {
-            if (opcode == Opcodes.RETURN) {
-                mv.visitFieldInsn(Opcodes.GETSTATIC, owner, RPC_INSTANCES, COLLECTION_DESCRIPTOR);
-                mv.visitVarInsn(Opcodes.ALOAD, 0);
-                mv.visitMethodInsn(
-                        Opcodes.INVOKEVIRTUAL,
-                        COLLECTION_INTERNAL,
-                        "add",
-                        "(Ljava/lang/Object;)Z",
-                        false);
-                mv.visitInsn(Opcodes.POP);
-            }
-            super.visitInsn(opcode);
-        }
-    }
-
-    private static void emitCollectionInit(MethodVisitor mv, String owner) {
-        mv.visitTypeInsn(Opcodes.NEW, COLLECTION_INTERNAL);
-        mv.visitInsn(Opcodes.DUP);
-        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, COLLECTION_INTERNAL, "<init>", "()V", false);
-        mv.visitFieldInsn(Opcodes.PUTSTATIC, owner, RPC_INSTANCES, COLLECTION_DESCRIPTOR);
+    private static void emitCollectionInit(CodeBuilder cb, ClassDesc ownerDesc) {
+        cb.new_(COLLECTION_DESC)
+                .dup()
+                .invokespecial(COLLECTION_DESC, ConstantDescs.INIT_NAME, ConstantDescs.MTD_void)
+                .putstatic(ownerDesc, RPC_INSTANCES, COLLECTION_DESC);
     }
 }

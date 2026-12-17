@@ -1,35 +1,27 @@
 package org.viapivov.exposer.server;
 
-public class JsonResponse {
+public record JsonResponse(String jsonrpc, Object result, JsonError error, Either<String, Integer> id, boolean hasError) {
 
     private static final String DEFAULT_VERSION = "2.0";
 
-    private final String jsonrpc;
-    private final Object result;
-    private final JsonError error;
-    private final Either<String, Integer> id;
-    private final boolean hasError;
+    public JsonResponse {
+        jsonrpc = jsonrpc != null ? jsonrpc : DEFAULT_VERSION;
+    }
 
     public JsonResponse(String jsonrpc, Object result, Either<String, Integer> id) {
-        this.jsonrpc = jsonrpc != null ? jsonrpc : DEFAULT_VERSION;
-        this.result = result;
-        this.id = id;
-        this.error = null;
-        this.hasError = false;
+        this(jsonrpc, result, null, id, false);
     }
 
     public JsonResponse(String jsonrpc, JsonError error, Either<String, Integer> id) {
-        this.jsonrpc = jsonrpc != null ? jsonrpc : DEFAULT_VERSION;
-        this.result = null;
-        this.id = id;
-        this.error = error;
-        this.hasError = true;
+        this(jsonrpc, null, error, id, true);
     }
 
     public JsonResponse(PartisanRequest weakRequest, JsonError error) {
         this(weakRequest != null ? weakRequest.getJsonrpc() : DEFAULT_VERSION,
+                null,
                 error,
-                weakRequest != null ? weakRequest.getId() : null);
+                weakRequest != null ? weakRequest.getId() : null,
+                true);
     }
 
     public String getJsonrpc() {

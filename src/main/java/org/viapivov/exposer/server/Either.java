@@ -1,16 +1,6 @@
 package org.viapivov.exposer.server;
 
-import java.util.Objects;
-
-public class Either<L, R> {
-
-    private final L left;
-    private final R right;
-
-    public Either(L left, R right) {
-        this.left = left;
-        this.right = right;
-    }
+public record Either<L, R>(L left, R right) {
 
     public boolean isLeft() {
         return left != null;
@@ -34,23 +24,6 @@ public class Either<L, R> {
 
     public static <L, R> Either<L, R> right(R right) {
         return new Either<>(null, right);
-    }
-
-    @Override
-    public boolean equals(Object o) {
-        if (this == o) {
-            return true;
-        }
-        if (!(o instanceof Either<?, ?>)) {
-            return false;
-        }
-        Either<?, ?> either = (Either<?, ?>) o;
-        return Objects.equals(left, either.left) && Objects.equals(right, either.right);
-    }
-
-    @Override
-    public int hashCode() {
-        return Objects.hash(left, right);
     }
 
     @Override
