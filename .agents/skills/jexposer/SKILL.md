@@ -1,83 +1,81 @@
 ---
 name: jexposer
 description: >-
-  Attaches the JExposer Java agent to any running Java 11–25 program to discover
-  and invoke public methods on live class instances over TCP JSON-RPC 2.0 without
-  modifying source code. Use this skill when the user wants to inspect, debug,
-  mutate state, drive, or run black-box integration/E2E tests against a live Java
-  application (such as Jetty, Tomcat, H2, Netty, Spring, or CLI tools).
+  Performs LLM-driven chaos engineering and live program state exploration on
+  Java 11–25 applications using the JExposer -javaagent over JSON-RPC 2.0.
+  Use this skill when the user wants to explore a live JVM's state space,
+  inject faults or edge-case inputs, probe race conditions, test defensive
+  guards, and rank discovered program states as Reachable (with rarity),
+  Unreachable-but-Risky, or Nonsensical (Guarded vs. Unguarded).
 ---
 
-# JExposer Live JVM Control
+# JExposer: LLM-Driven Chaos Engineering & State Exploration
 
-Use JExposer to attach a zero-code-change `-javaagent` to a Java 11–25 application and call public methods on every live instance of a chosen target class over JSON-RPC 2.0.
+Use JExposer to attach a zero-code-change `-javaagent` to any live Java 11–25 program, systematically drive live class instances into edge-case and adversarial states over JSON-RPC 2.0, observe invariant violations, and rank every explored state.
 
-## Prerequisites & Safety
+## Safety Rules
 
-- **Security**: Always bind to loopback (`127.0.0.1`, the default). JExposer exposes every public method on the target class without authentication; never bind `0.0.0.0` on untrusted networks.
-- **Edition selection**:
-  - JVM **11–24**: use `v1.0.0-java11` (`jexposer-1.0.0-java11-agent.jar`, ASM 9.10.1, works on Java 11–25).
-  - JVM **25+**: use `v1.0.0-java25` (`jexposer-1.0.0-java25-agent.jar`, native JDK Class-File API + virtual threads).
+- **Loopback only**: Always bind to `127.0.0.1` (default). Never run chaos probes against production or bind `0.0.0.0` on untrusted networks.
+- **Non-destructive by default**: Start with read-only baseline snapshots and low-impact mutations; only invoke destructive lifecycle methods (`stop`, `shutdown`, `clear`) after recording baseline and non-destructive probes, or on disposable test instances.
 
-## Workflow
+## Chaos Exploration Workflow
 
-### 1. Obtain the Agent JAR
+### 1. Obtain Agent & Attach to Target JVM
 
-Run [fetch_agent.sh](./scripts/fetch_agent.sh) to locate a local build or download and SHA-256-verify the matching release JAR into `~/.cache/jexposer/`:
+Fetch (or reuse cached/local) agent JAR matching the target JVM (`java11` for JDK 11–24, `java25` for JDK 25+):
 
 ```bash
-AGENT_JAR=$(bash <skill-dir>/scripts/fetch_agent.sh)           # auto-detects java11 vs java25 from active JVM
-AGENT_JAR=$(bash <skill-dir>/scripts/fetch_agent.sh java11)    # force Java 11-25 ASM edition
-AGENT_JAR=$(bash <skill-dir>/scripts/fetch_agent.sh java25)    # force Java 25 native edition
-```
-
-### 2. Launch the Target JVM with `-javaagent`
-
-Insert `-javaagent` **before** `-jar` or the main class:
-
-```bash
+AGENT_JAR=$(bash <skill-dir>/scripts/fetch_agent.sh)
 java -javaagent:"$AGENT_JAR"=<fully.qualified.ClassName>@127.0.0.1:<port> -jar app.jar
 ```
 
-Append `a` to the port (`@127.0.0.1:5051a`) to start in asynchronous mode. See [protocol.md](./references/protocol.md) for all `-Djexposer.*` JVM properties.
+Wait until the target class is instantiated (invoking before construction returns `-32000`).
 
-Wait until the target app has instantiated the target class and `127.0.0.1:<port>` accepts TCP connections before sending RPC calls (calling before any instance is constructed returns error `-32000`).
+### 2. Discover Surface & Capture Baseline State
 
-### 3. Discover and Invoke Methods with `rpc.py`
-
-Use [rpc.py](./scripts/rpc.py) to query or drive the live instances:
+Inspect all exposed public methods and record a clean baseline snapshot of read-only getters:
 
 ```bash
-# List all public methods exposed on the target class
-python3 <skill-dir>/scripts/rpc.py 5051 --list
-
-# Invoke a 0-argument method
-python3 <skill-dir>/scripts/rpc.py 5051 getState
-
-# Invoke with a single scalar param (JSON literal)
-python3 <skill-dir>/scripts/rpc.py 5051 setStopTimeout 1500
-python3 <skill-dir>/scripts/rpc.py 5051 setName '"demo"'
-python3 <skill-dir>/scripts/rpc.py 5051 isRunning true
-
-# Invoke with multiple positional params (JSON array) or a POJO param (JSON object)
-python3 <skill-dir>/scripts/rpc.py 5051 add '[3, 4]'
-python3 <skill-dir>/scripts/rpc.py 5051 updateConfig '{"timeout":500,"enabled":true}'
-
-# Collect responses when multiple live instances exist
-python3 <skill-dir>/scripts/rpc.py 5051 --all getState
+python3 <skill-dir>/scripts/rpc.py <port> --list
+python3 <skill-dir>/scripts/rpc.py <port> --snapshot getState,isRunning,getStopTimeout
 ```
 
-### 4. Switch Modes & Shut Down Cleanly
+Identify:
+- **Observers** (read-only getters used for pre/post invariant checks).
+- **Mutators & Lifecycle transitions** (setters, `start`/`stop`, queue/cache/pool controls).
+- **Overloads & Parameter domains** (primitives, enums, strings, POJOs, nulls).
+
+### 3. Design & Execute Chaos Probes
+
+Plan probes covering all three categories defined in [taxonomy.md](./references/taxonomy.md):
+
+1. **Reachable states (varying rarity)**:
+   - Normal transitions, rare valid sequences, boundary values (`0`, `1`, `MAX_VALUE`), and concurrent/race probes using `--async` + `--burst`:
+     ```bash
+     python3 <skill-dir>/scripts/rpc.py <port> --async
+     python3 <skill-dir>/scripts/rpc.py <port> --burst 8 setIoRatio 50
+     python3 <skill-dir>/scripts/rpc.py <port> --sync
+     ```
+2. **Unreachable-but-risky states**:
+   - Bypassing normal caller ordering (e.g., calling `stop()`/`shutdownNow()` mid-flight, double-starting, mutating runtime parameters after startup, starving pools, triggering partial-failure paths).
+3. **Nonsensical states (test guards!)**:
+   - Out-of-domain values (`-1`, `0`, `101`, `""`, `null`, extreme numbers), contradictory flags, or nonsensical lifecycle transitions.
+   - **Always run `--snapshot` immediately after each probe** to distinguish:
+     - **Guarded**: rejected cleanly (e.g. `-32603` with `IllegalArgumentException` / `IllegalStateException`) **and** post-probe state matches pre-probe snapshot.
+     - **Unguarded**: silently accepted, corrupted internal state, left partial side-effects after throwing, or crashed/hung the target.
+
+### 4. Shut Down Cleanly
 
 ```bash
-python3 <skill-dir>/scripts/rpc.py 5051 --async     # rpcSwitchAsync (no response)
-python3 <skill-dir>/scripts/rpc.py 5051 --sync      # rpcSwitchSync  (no response)
-python3 <skill-dir>/scripts/rpc.py 5051 --shutdown  # rpcShutdown    (closes RPC socket & thread)
+python3 <skill-dir>/scripts/rpc.py <port> --shutdown
 ```
 
-## Validation & Troubleshooting
+### 5. Produce the Ranked State Report
 
-- Verify the agent attached by checking for `JExposer listening on 127.0.0.1:<port>` in the JVM output or running `--list`.
-- **Error `-32000`**: No live instances exist yet (or they were garbage-collected — JExposer holds weak references).
-- **Error `-32603` (`Failed to serialize result`)**: The invoked method succeeded, but its return object (e.g., fluent builder returning `this`) contains inaccessible JDK internal fields or cycles; verify state via a scalar/string getter.
-- For complete protocol details, parameter rules, and error codes, read [protocol.md](./references/protocol.md).
+Classify every explored state into the three ranked buckets using the exact rubric and report template in [taxonomy.md](./references/taxonomy.md):
+
+1. **Reachable States** — ranked by **Rarity** (`Common` → `Uncommon` → `Rare` → `Extreme / Race`).
+2. **Unreachable but Risky States** — ranked by **Severity** (`Critical` → `High` → `Medium`), with blast radius and hardening advice.
+3. **Nonsensical States** — split explicitly into **Unguarded** (actionable defects, listed first) and **Guarded** (verified defensive checks).
+
+For wire format, parameter encoding, `-Djexposer.*` flags, and error codes, see [protocol.md](./references/protocol.md).

@@ -1,6 +1,14 @@
 # JExposer
 
-Java Agent that exposes public methods of live Java class instances over TCP using the [JSON-RPC 2.0](https://www.jsonrpc.org/specification) protocol.
+Java Agent that exposes public methods of live Java class instances over TCP using the [JSON-RPC 2.0](https://www.jsonrpc.org/specification) protocol — designed for **LLM-driven chaos engineering**, live program state exploration, fault injection, and black-box testing without modifying target source code.
+
+## Agent Skill (LLM-Driven Chaos Engineering)
+
+Includes an Antigravity agent skill in [.agents/skills/jexposer/](.agents/skills/jexposer/SKILL.md) with helper scripts (`fetch_agent.sh`, `rpc.py`) and a state classification taxonomy ([taxonomy.md](.agents/skills/jexposer/references/taxonomy.md)) that ranks explored JVM states as:
+
+- **Reachable** (ranked by rarity: `Common` → `Uncommon` → `Rare` → `Extreme / Race`)
+- **Unreachable (normally) but Risky** (ranked by severity)
+- **Nonsensical** (explicitly split into **Unguarded** defects vs. **Guarded** defenses)
 
 ## Editions
 
