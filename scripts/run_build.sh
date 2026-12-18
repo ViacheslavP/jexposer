@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-mvn package assembly:single -DskipTests
-
+mvn clean package -DskipTests

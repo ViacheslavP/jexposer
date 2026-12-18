@@ -2,11 +2,9 @@ package org.viapivov.exposer.server;
 
 import java.io.IOException;
 import java.lang.instrument.Instrumentation;
+import java.net.InetAddress;
 import java.net.ServerSocket;
-import java.net.UnknownHostException;
-import java.util.Collection;
 import java.util.concurrent.ThreadFactory;
-import java.util.function.UnaryOperator;
 
 import org.viapivov.exposer.Args;
 import org.viapivov.exposer.advice.InstanceSalvager;
@@ -14,42 +12,45 @@ import org.viapivov.exposer.parser.GsonRpcProcessor;
 
 public class ExposerServerRunner<T> {
 
-    private final ExposerServer<T> prototype;
+    private static final int BACKLOG = 50;
+
+    private final ExposerServer<T> server;
     private final ThreadFactory threadFactory;
 
-    public ExposerServerRunner(ExposerServer<T> prototype, ThreadFactory threadFactory) {
-        this.prototype = prototype;
+    public ExposerServerRunner(ExposerServer<T> server, ThreadFactory threadFactory) {
+        this.server = server;
         this.threadFactory = threadFactory;
     }
 
-    public void start() {
-        start(UnaryOperator.identity());
-    }
-
-    public void start(UnaryOperator<ExposerServer<T>> switcher) {
-        ExposerServer<T> newServer = switcher.apply(prototype);
-        Thread thread = threadFactory.newThread(newServer::listen);
+    public Thread start() {
+        Thread thread = threadFactory.newThread(server::listen);
         thread.start();
+        return thread;
     }
 
-    public static <T> ExposerServerRunner<T> create(Args args, Instrumentation inst) throws UnknownHostException {
-        int port = args.getPort();
-        ServerSocket address;
-        try {
-            address = new ServerSocket(port);
-        } catch (IOException ioe) {
-            throw new RuntimeException(ioe);
-        }
-        InstanceSalvager<T> salvager = InstanceSalvager.<T>compile(args.getClassName(), inst);
+    public void stop() {
+        server.shutdown();
+    }
+
+    public ExposerServer<T> getServer() {
+        return server;
+    }
+
+    public static <T> ExposerServerRunner<T> create(Args args, Instrumentation inst) throws IOException {
+        InetAddress bindAddress = InetAddress.getByName(args.getHost());
+        ServerSocket socket = new ServerSocket(args.getPort(), BACKLOG, bindAddress);
+
+        InstanceSalvager<T> salvager = InstanceSalvager.compile(args.getClassName(), inst);
         Class<T> klass = salvager.getTargetClass();
-        Collection<T> instances = salvager.getInstances();
 
         GsonRpcProcessor<T> parser = GsonRpcProcessor.compile(klass);
-        ExposerServer<T> server = args.isAsync()
-                ? new AsyncExposerServer<>(address, instances, parser)
-                : new SyncExposerServer<>(address, instances, parser);
-        String threadName = args.getThreadName();
-        ThreadFactory threadFactory = new ServerThreadFactory(threadName);
+        ExposerServer<T> server = new ExposerServer<>(
+                socket,
+                salvager::getInstances,
+                parser,
+                args.isAsync(),
+                Args.PARALLELISM);
+        ThreadFactory threadFactory = new ServerThreadFactory(args.getThreadName());
 
         return new ExposerServerRunner<>(server, threadFactory);
     }

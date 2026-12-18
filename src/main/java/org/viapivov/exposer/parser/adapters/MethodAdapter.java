@@ -3,6 +3,7 @@ package org.viapivov.exposer.parser.adapters;
 import java.io.IOException;
 import java.lang.reflect.Method;
 
+import com.google.gson.JsonParseException;
 import com.google.gson.TypeAdapter;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
@@ -18,19 +19,16 @@ public class MethodAdapter extends TypeAdapter<Method> {
 
     @Override
     public void write(JsonWriter out, Method value) throws IOException {
-        throw new IllegalStateException();
+        throw new UnsupportedOperationException("Method serialization is not supported");
     }
 
     @Override
     public Method read(JsonReader reader) throws IOException {
         JsonToken token = reader.peek();
-        switch (token) {
-            case STRING:
-                reader.nextString();
-                return method;
-            default:
-                return null;
+        if (token == JsonToken.STRING) {
+            reader.nextString();
+            return method;
         }
+        throw new JsonParseException("Expected method name string, got: " + token);
     }
-
 }

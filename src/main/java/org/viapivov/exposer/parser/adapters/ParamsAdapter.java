@@ -24,55 +24,130 @@ public class ParamsAdapter extends TypeAdapter<Object[]> {
 
     @Override
     public Object[] read(JsonReader in) throws IOException {
-        List<Object> objects = new ArrayList<>();
         JsonToken token = in.peek();
         switch (token) {
-            case STRING:
-                if (types.length == 1 && types[0].getRawType() == String.class) {
-                    String value = gson.fromJson(in, String.class);
-                    return new Object[] { value };
-                }
-            case NUMBER:
-                if (types.length == 1 && types[0].getRawType() == Integer.class) {
-                    Integer number = gson.fromJson(in, Integer.class);
-                    return new Object[] { number };
-                }
-                if (types.length == 1 && types[0].getRawType() == Double.class) {
-                    Double number = gson.fromJson(in, Double.class);
-                    return new Object[] { number };
-                }
-                if (types.length == 1 && types[0].getRawType() == Long.class) {
-                    Long number = gson.fromJson(in, Long.class);
-                    return new Object[] { number };
-                }
-            case BEGIN_ARRAY:
-                in.beginArray();
-                for (TypeToken<?> typeToken : types) {
-                    Object obj = gson.fromJson(in, typeToken.getType());
-                    objects.add(obj);
-                }
-                in.endArray();
-                return objects.toArray();
-            case BEGIN_OBJECT:
+            case NULL:
+                in.nextNull();
                 if (types.length == 0) {
-                    gson.fromJson(in, Object.class);
                     return new Object[0];
                 }
-                if (types.length != 1) {
-                    throw new JsonParseException("Not this one");
+                if (types.length == 1 && !types[0].getRawType().isPrimitive()) {
+                    return new Object[] { null };
                 }
-                TypeToken<?> singleToken = (TypeToken<?>) types[0];
-                Object[] result = new Object[1];
-                result[0] = gson.fromJson(in, singleToken.getType());
-                return result;
-            default:
-                throw new JsonParseException("Not supported token " + token);
+                throw new JsonParseException("Null params incompatible with parameter types");
 
+            case STRING:
+                if (types.length == 1) {
+                    Class<?> raw = types[0].getRawType();
+                    if (raw == String.class) {
+                        return new Object[] { in.nextString() };
+                    }
+                    if (raw == Character.class || raw == char.class) {
+                        String str = in.nextString();
+                        if (str.length() == 1) {
+                            return new Object[] { str.charAt(0) };
+                        }
+                    }
+                    if (raw.isEnum()) {
+                        return new Object[] { gson.fromJson(in, types[0].getType()) };
+                    }
+                }
+                throw new JsonParseException("String param incompatible with target method signature");
+
+            case NUMBER:
+                if (types.length == 1) {
+                    return new Object[] { readNumber(in, types[0].getRawType()) };
+                }
+                throw new JsonParseException("Number param incompatible with target method signature");
+
+            case BOOLEAN:
+                if (types.length == 1) {
+                    Class<?> raw = types[0].getRawType();
+                    if (raw == Boolean.class || raw == boolean.class) {
+                        return new Object[] { in.nextBoolean() };
+                    }
+                }
+                throw new JsonParseException("Boolean param incompatible with target method signature");
+
+            case BEGIN_ARRAY:
+                return readArray(in);
+
+            case BEGIN_OBJECT:
+                return readObject(in);
+
+            default:
+                throw new JsonParseException("Not supported params token: " + token);
         }
+    }
+
+    private Object[] readArray(JsonReader in) throws IOException {
+        List<Object> objects = new ArrayList<>(types.length);
+        in.beginArray();
+        for (TypeToken<?> typeToken : types) {
+            if (!in.hasNext()) {
+                throw new JsonParseException("Too few parameters; expected " + types.length);
+            }
+            if (in.peek() == JsonToken.NULL && typeToken.getRawType().isPrimitive()) {
+                throw new JsonParseException("Cannot pass null to primitive parameter " + typeToken.getRawType());
+            }
+            Object obj = gson.fromJson(in, typeToken.getType());
+            objects.add(obj);
+        }
+        if (in.hasNext()) {
+            throw new JsonParseException("Too many parameters; expected " + types.length);
+        }
+        in.endArray();
+        return objects.toArray();
+    }
+
+    private Object[] readObject(JsonReader in) throws IOException {
+        if (types.length == 0) {
+            in.beginObject();
+            if (in.hasNext()) {
+                throw new JsonParseException("Expected empty params object for zero-argument method");
+            }
+            in.endObject();
+            return new Object[0];
+        }
+        if (types.length != 1 || isScalarType(types[0].getRawType())) {
+            throw new JsonParseException("Object param incompatible with target method signature");
+        }
+        Object value = gson.fromJson(in, types[0].getType());
+        return new Object[] { value };
+    }
+
+    private Object readNumber(JsonReader in, Class<?> raw) {
+        if (raw == Integer.class || raw == int.class) {
+            return gson.fromJson(in, Integer.class);
+        }
+        if (raw == Long.class || raw == long.class) {
+            return gson.fromJson(in, Long.class);
+        }
+        if (raw == Double.class || raw == double.class) {
+            return gson.fromJson(in, Double.class);
+        }
+        if (raw == Float.class || raw == float.class) {
+            return gson.fromJson(in, Float.class);
+        }
+        if (raw == Short.class || raw == short.class) {
+            return gson.fromJson(in, Short.class);
+        }
+        if (raw == Byte.class || raw == byte.class) {
+            return gson.fromJson(in, Byte.class);
+        }
+        throw new JsonParseException("Numeric param incompatible with parameter type: " + raw.getName());
+    }
+
+    private static boolean isScalarType(Class<?> raw) {
+        return raw.isPrimitive() ||
+                raw == String.class ||
+                raw == Boolean.class ||
+                raw == Character.class ||
+                Number.class.isAssignableFrom(raw);
     }
 
     @Override
     public void write(JsonWriter out, Object[] value) throws IOException {
-        throw new IllegalStateException();
+        throw new UnsupportedOperationException("Params serialization is not supported");
     }
 }
